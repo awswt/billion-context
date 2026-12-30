@@ -21,10 +21,12 @@ import { computeReasoningBlankConfig, effectiveTokenCount, imageReserveFor, runN
 import { buildDecisionPrompt, buildDirectiveText, consumeFallback, ladderMode, resolveDecisionRange } from "../nudge-decide.js";
 import { emitNudgeInjected, nudgeDebugMeta } from "../nudge-debug.js";
 import { reconcileFoldCoverage, noteSystemPromptFingerprint, resolveFoldReconcileMode } from "../fold-reconcile.js";
+import { recordConflict } from "../conflict-watch.js";
+import { isV1ContextSummary } from "../v1internal.js";
 import { buildAnchoredView, maybeSnapshotView, noteAnchoredRender, SnapshotAnchorFallbackError } from "./snapshot-render.js";
 import { storedMessagesFor, storedRowLookupFor } from "../fold-decomposition-lookup.js";
 import { withBreakerRescueSuffix } from "../stream.js";
-import { coveredRealHistoryIds, markDirty, type Session } from "../session.js";
+import { coveredRealHistoryIds, foldCoverage, markDirty, markNativeCompactionBoundary, reconcileNativeCompactionBoundary, type Session } from "../session.js";
 import { getStore } from "../persist.js";
 import { buildAck, EnvelopeRejectError, ENV_ACK_HEADER } from "./envelope.js";
 import { ABSORB_TOOL_NAME, buildAbsorbSystemPrompt, buildAcpTagsOnlyPrompt, buildCompressSystemPrompt, withFirstSightDrain, withMarkerIntegrityNote, withMcpDialectNote, withSummaryBudgetNote, withProjectAttribution } from "../compress-tool.js";
@@ -320,6 +322,22 @@ export async function runLane(inbound: WireProtocol, outbound: WireProtocol, a: 
             if (egressArmed && egressAuth.swappedCore !== null) {
                 const swap = egressSwapConsume({ swappedCore: egressAuth.swappedCore, tailFrom: egressAuth.tailFrom, incrActive: incrView !== undefined, incrSeedCount: incrView?.seedCount ?? -1, msgs });
                 if (swap.consumed) { msgs = swap.msgs; originalMessages = msgs; egressSwapApplied = true; egTailFrom = swap.egTailFrom; }
+            }
+        }
+        // Antigravity can land just [summary, request], below #1001's rewrite
+        // threshold. Rebase BEFORE rendering: a repeated tool call can reuse a
+        // covered id and lose the signed leader of a parallel batch. The same
+        // frame persists on normal resends, so also require loss of a majority
+        // of active coverage. No changes to calls, signatures or id generation.
+        if (!isTitleGen && !pluginMode && isV1ContextSummary(req.url ?? "", msgs[0])) {
+            const covered = coveredRealHistoryIds(session.state.blocks);
+            const gap = covered.size ? foldCoverage(covered, msgs.map((m) => m.id)) : null;
+            if (gap && gap.matched * 2 < gap.expected) {
+                const detail = `Antigravity native compaction: ${gap.matched}/${gap.expected} covered id(s) retained; rebasing ACP state`;
+                recordConflict(session, "native-compaction", detail);
+                log("warn", `[${sessionId}] ${detail}`);
+                markNativeCompactionBoundary(session);
+                reconcileNativeCompactionBoundary(session);
             }
         }
         // #3756 snapshot render + #7439 live rid stamp.
