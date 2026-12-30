@@ -367,14 +367,15 @@ for (const [scenario, description] of Object.entries(compactCases)) {
                     { "x-bili-plugin": "omp", "x-bili-plugin-conversation": convId });
                 assert.equal(response.status, 200, response.text.slice(0, 300));
                 assert.equal(session.metadata.pluginAgent, "omp");
+                assert.equal(session.stats.requests, 1, "the seeded session reached the lane");
             } else {
                 // Title-gen (maxOutputTokens <= 200) rides the same lane with
                 // isTitleGen=true and must not rebase the seeded fold either.
                 inner.generationConfig = { maxOutputTokens: 200 };
                 const response = await drive(proxyPort, upstreamPort, "/v1internal:streamGenerateContent?alt=sse", body);
                 assert.equal(response.status, 200, response.text.slice(0, 300));
+                assert.equal(session.stats.requests, 0, "title side request does not count as a main turn");
             }
-            assert.equal(session.stats.requests, 1, "the seeded session reached the lane");
             assert.equal(session.metadata.nativeCompactionAt, undefined);
             assert.ok(session.state.blocks.some(b => b.blockId === "b1"));
             return;
